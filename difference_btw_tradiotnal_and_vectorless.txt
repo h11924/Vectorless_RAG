@@ -1,0 +1,100 @@
+## Traditional RAG vs. Vectorless RAG — Explained Using "The Thirsty Crow"
+
+### The Source Document (Structured into 3 Parts)
+
+> **1. The Problem**
+> On a hot summer afternoon, a thirsty crow flew over fields looking for water. He spotted a clay pot under a banyan tree, looked inside, and saw a small amount of water at the very bottom. His beak was too short to reach it.
+>
+> **2. The Solution**
+> The crow noticed small pebbles scattered near the tree. He picked up one pebble at a time in his beak and dropped each stone into the pot.
+>
+> **3. The Result**
+> As more pebbles sank to the bottom, the water level slowly rose to the top. The crow drank the cool water and flew away happily.
+
+---
+
+### Test Question
+> **"How did the crow get the water to rise?"**
+
+---
+
+### 1. How Traditional RAG Processes It
+
+1. **Step 1 — Fixed Character Splitting (`chunk_size=180`):**
+   Traditional RAG ignores the headings (*The Problem*, *The Solution*, *The Result*) and cuts the text strictly by character count:
+   * **Chunk 1:** `"1. The Problem: On a hot summer afternoon, a thirsty crow flew over fields looking for water. He spotted a clay pot under a banyan tree, looked inside, and saw a small amount"`
+   * **Chunk 2:** `"of water at the very bottom. His beak was too short to reach it. 2. The Solution: The crow noticed small pebbles scattered near the tree. He picked up one pebble at a time in"`
+   * **Chunk 3:** `"his beak and dropped each stone into the pot. 3. The Result: As more pebbles sank to the bottom, the water level slowly rose to the top. The crow drank the cool water and flew away."`
+
+2. **Step 2 — Embeddings & Vector Storage (FAISS):**
+   Each chunk is converted into a list of decimal numbers (vectors) and saved in a vector database:
+   * `Chunk 1` $\rightarrow$ `[0.21, -0.64, 0.19, ...]`
+   * `Chunk 2` $\rightarrow$ `[0.55, 0.31, -0.42, ...]`
+   * `Chunk 3` $\rightarrow$ `[0.48, 0.29, -0.38, ...]`
+
+3. **Step 3 — Retrieval via Vector Math (`similarity_search`):**
+   * The question *"How did the crow get the water to rise?"* is turned into numbers (`[0.51, 0.33, -0.40, ...]`).
+   * FAISS calculates mathematical distance and returns the top `k=2` matching chunks (**Chunk 2** and **Chunk 3**).
+   * Notice that **Chunk 2** and **Chunk 3** split the pebble-dropping sentence right in the middle (`"in"` / `"his beak"`).
+
+4. **Step 4 — Answer Generation:**
+   Gemini reads those two cut-up chunks, pieces the broken sentence back together, and answers: *"The crow dropped small pebbles into the pot one by one, which caused the water level to rise."*
+
+---
+
+### 2. How Vectorless RAG (PageIndex) Processes It
+
+1. **Step 1 — Building a JSON Tree Index (`submit_document`):**
+   PageIndex reads the real headings and stores each section intact with a short summary:
+   ```json
+   {
+     "title": "The Thirsty Crow",
+     "nodes": [
+       {
+         "node_id": "0001",
+         "title": "1. The Problem",
+         "summary": "A thirsty crow finds a pot with water too low for his beak to reach.",
+         "text": "On a hot summer afternoon, a thirsty crow flew over fields looking for water. He spotted a clay pot under a banyan tree, looked inside, and saw a small amount of water at the very bottom. His beak was too short to reach it."
+       },
+       {
+         "node_id": "0002",
+         "title": "2. The Solution",
+         "summary": "The crow picks up pebbles near the tree and drops them into the pot.",
+         "text": "The crow noticed small pebbles scattered near the tree. He picked up one pebble at a time in his beak and dropped each stone into the pot."
+       },
+       {
+         "node_id": "0003",
+         "title": "3. The Result",
+         "summary": "The pebbles raise the water level so the crow can drink and fly away.",
+         "text": "As more pebbles sank to the bottom, the water level slowly rose to the top. The crow drank the cool water and flew away happily."
+       }
+     ]
+   }
+   ```
+
+2. **Step 2 — LLM Tree Search (No Vector Math):**
+   * Gemini reads **only** the `title` and `summary` fields of nodes `0001`, `0002`, and `0003`.
+   * It reasons: *"Node 0001 only describes the problem. Nodes 0002 (The Solution) and 0003 (The Result) explain how the crow raised the water."*
+   * It selects `node_id: "0002"` and `node_id: "0003"`.
+
+3. **Step 3 — Fetching Full Sections & Answering:**
+   * PageIndex pulls the complete, uncut `text` from **2. The Solution** and **3. The Result**.
+   * Gemini answers with clean section citations: *"According to '2. The Solution' and '3. The Result', the crow dropped small pebbles one by one into the pot, causing the water level to slowly rise to the top."*
+
+---
+
+### 3. Which One Is Better? (Comparison & When to Use Each)
+
+Neither method is universally "better" for every project—they solve different problems:
+
+| Factor | Traditional Vector RAG | Vectorless RAG (PageIndex) |
+| :--- | :--- | :--- |
+| **How it splits data** | Fixed character size (`chunk_size`), which can cut sentences or tables in half | Keeps full sections and subheadings intact |
+| **How it searches** | Fast mathematical vector similarity (FAISS, ChromaDB) | LLM reads section titles and summaries to reason which branches to open |
+| **Speed & API Cost** | **Faster & cheaper at query time** (only 1 LLM call per question; vector search is instant) | **Slower & uses more LLM calls** (requires extra LLM calls to build the tree and search it) |
+| **Accuracy on complex docs** | Can miss context if an answer spans across chunks or relies on document hierarchy | **Higher accuracy** on structured documents because full sections stay together |
+| **Scale** | Handles **millions of documents** easily | Best for **single long documents or small sets** of structured files |
+
+#### When to Use Which:
+* **Use Vectorless RAG when:** You are working with long, well-structured documents—such as **research papers, legal contracts, financial reports, textbooks, or technical manuals**—where headings, section hierarchy, and complete context matter more than millisecond speed.
+* **Use Traditional Vector RAG when:** You have **thousands of unstructured files, chat logs, support tickets, or short notes** without clear headings, or when you need **fast, low-cost retrieval** at scale.
